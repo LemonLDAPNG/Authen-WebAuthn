@@ -188,6 +188,11 @@ sub validate_registration {
     # extensions in authData are as expected
     # TODO
 
+    # Refuse a key that could never verify an assertion, rather than let the
+    # Relying Party store it
+    _check_credential_public_key( $authenticator_data->{attestedCredentialData}
+          ->{credentialPublicKey} );
+
     # 18. Determine the attestation statement format by performing a USASCII
     # case-sensitive match on fmt against the set of supported WebAuthn
     # Attestation Statement Format Identifier values.
@@ -271,6 +276,62 @@ sub validate_registration {
         signature_count    => $signature_count,
         attestation_result => $attestation_result
     };
+}
+
+# COSE key type for each key type (RFC 8152, section 13)
+my $COSE_KTY = { ECC => 2, RSA => 3 };
+
+my $MIN_RSA_BITS = 2048;
+
+sub _check_credential_public_key {
+    my ($cose_raw) = @_;
+
+    _require_bytes( $cose_raw, "Credential public key" );
+    croak("Public key is too long")
+      if length($cose_raw) > $Authen::WebAuthn::MAX_COSE_KEY_LENGTH;
+    my $cose_key =
+      _require_map( _decode_cbor($cose_raw), "Credential public key" );
+
+    my $alg_num = $cose_key->{3};
+    my $alg     = _cose_alg($alg_num)
+      or croak "Unsupported algorithm " . ( $alg_num // "(none)" );
+
+    my $kty = $cose_key->{1};
+    if (  !defined $kty
+        or ref $kty
+        or utf8::is_utf8($kty)
+        or $kty ne $COSE_KTY->{ $alg->{key_type} } )
+    {
+        croak(  "Key type "
+              . ( $kty // "" )
+              . " cannot be used with algorithm $alg_num" );
+    }
+
+    eval { get_verifier_for_alg( $alg_num, $cose_key, "parse_cose" ) };
+    croak("Invalid credential public key: $@") if $@;
+
+    if ( $alg->{key_type} eq "RSA" ) {
+        ( my $modulus = $cose_key->{-1} ) =~ s/^\x00+//;
+        my $bits =
+          length($modulus)
+          ? 8 * ( length($modulus) - 1 ) + length( sprintf '%b', ord($modulus) )
+          : 0;
+        if ( $bits < $MIN_RSA_BITS ) {
+            croak(
+                "RSA key of $bits bits is too short (min: $MIN_RSA_BITS)");
+        }
+        if ( ( ord( substr( $modulus, -1 ) ) & 1 ) == 0 ) {
+            croak("RSA key modulus must be odd");
+        }
+        ( my $exponent = $cose_key->{-2} ) =~ s/^\x00+//;
+        if (  !length($exponent)
+            or $exponent eq "\x01"
+            or ( ord( substr( $exponent, -1 ) ) & 1 ) == 0 )
+        {
+            croak("RSA key exponent must be odd and at least 3");
+        }
+    }
+    return;
 }
 
 sub validate_assertion {
