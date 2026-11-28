@@ -59,6 +59,17 @@ my $COSE_ALG = {
     }
 };
 
+# The one way into $COSE_ALG: a client names the algorithm, and a chained
+# lookup would add what it named to the table
+sub _cose_alg {
+    my ($alg_num) = @_;
+    return
+      unless defined $alg_num
+      and !ref $alg_num
+      and !utf8::is_utf8($alg_num);
+    return $COSE_ALG->{$alg_num};
+}
+
 sub validate_registration {
     my ( $self, %params ) = @_;
 
@@ -589,8 +600,12 @@ sub _getU2FKeyFromCose {
     $cose_key = CBOR::XS->new_safe->decode($cose_key);
 
     # TODO: do we need to support more algs?
-    croak( "Unexpected COSE Alg: " . $cose_key->{3} )
-      unless ( $COSE_ALG->{ $cose_key->{3} }->{name} eq "ES256" );
+    my $alg = $cose_key->{3};
+    croak( "Unexpected COSE Alg: " . ( $alg // "(none)" ) )
+      unless defined $alg
+      and !ref $alg
+      and !utf8::is_utf8($alg)
+      and $alg eq "-7";
 
     my $pk = parse_ecc_cose($cose_key);
     return $pk->export_key_raw('public');
@@ -671,10 +686,8 @@ sub parse_rsa_cose {
 sub get_verifier_for_alg {
     my ( $alg_num, $key_data, $parse_method ) = @_;
 
-    my $alg_config = $COSE_ALG->{$alg_num};
-    unless ($alg_config) {
-        croak "Unsupported algorithm $alg_num";
-    }
+    my $alg_config = _cose_alg($alg_num)
+      or croak "Unsupported algorithm " . ( $alg_num // "(none)" );
 
     my $key_type        = $alg_config->{key_type};
     my $key_type_config = $KEY_TYPES->{$key_type};
@@ -739,14 +752,9 @@ sub getCoseAlgAndLength {
     my ( $cbor, $length ) = CBOR::XS->new_safe->decode_prefix($cbor_raw);
 
     my $alg_num = $cbor->{3};
-    my $alg     = $COSE_ALG->{$alg_num}->{name};
-
-    if ($alg) {
-        return ( $alg, $length );
-    }
-    else {
-        croak "Unsupported algorithm $alg_num";
-    }
+    my $alg     = _cose_alg($alg_num)
+      or croak "Unsupported algorithm " . ( $alg_num // "(none)" );
+    return ( $alg->{name}, $length );
 }
 
 # Transform binary AAGUID into string representation
@@ -1007,9 +1015,9 @@ sub attest_packed_self {
     # authenticatorData.
     my $cose_alg =
       $authenticator_data->{attestedCredentialData}->{credentialPublicKeyAlg};
-    my $sign_alg = $COSE_ALG->{$sign_alg_num}->{name};
-    croak "Unknown key type in attestation data: $sign_alg_num"
-      unless ($sign_alg);
+    my $sign_alg_config = _cose_alg($sign_alg_num)
+      or croak "Unknown key type in attestation data: $sign_alg_num";
+    my $sign_alg = $sign_alg_config->{name};
 
     unless ( $sign_alg eq $cose_alg ) {
         croak "Attestation algorithm $sign_alg does not match "
