@@ -42,6 +42,7 @@ my $COSE_ALG = {
     -7 => {
         name              => "ES256",
         key_type          => "ECC",
+        curve_name        => "secp256r1",
         signature_options => ["SHA256"]
     },
     -257 => {
@@ -875,6 +876,14 @@ sub get_verifier_for_alg {
         croak "Could not parse public key";
     }
 
+    # A certificate key says its curve only once read: ES256 with a P-384
+    # key is not ES256
+    if ( my $curve_name = $alg_config->{curve_name} ) {
+        my $key_curve = $public_key->key2hash->{curve_name} // "(none)";
+        croak "Curve $key_curve cannot be used with algorithm $alg_num"
+          unless $key_curve eq $curve_name;
+    }
+
     my @signature_options = @{ $alg_config->{signature_options} };
     return $key_type_config->{make_verifier}
       ->( $public_key, @signature_options );
@@ -1272,27 +1281,16 @@ sub attest_u2f {
     # attCert. If certificate public key is not an Elliptic Curve (EC) public
     # key over the P-256 curve, terminate this algorithm and return an
     # appropriate error.
-    unless ($attestation_statement->{x5c}
-        and ref( $attestation_statement->{x5c} ) eq "ARRAY"
-        and $attestation_statement->{x5c}->[0] )
-    {
-        croak "Missing certificate field in attestation statement";
-    }
+    croak "Missing certificate field in attestation statement"
+      unless $attestation_statement->{x5c};
 
-    my $x5c_der         = $attestation_statement->{x5c}->[0];
-    my $attestation_key = Crypt::PK::ECC->new();
-    eval {
-        my $x5c = Crypt::OpenSSL::X509->new_from_string( $x5c_der,
+    my $attestation_verifier = eval {
+        my $x5c = Crypt::OpenSSL::X509->new_from_string(
+            $attestation_statement->{x5c}->[0],
             Crypt::OpenSSL::X509::FORMAT_ASN1 );
-        my $key_pem = $x5c->pubkey();
-        $attestation_key->import_key( \$key_pem );
+        getPEMPubKeyVerifier( $x5c->pubkey(), -7 );
     };
     croak "Could not extract ECC key from attestation certificate: $@" if ($@);
-
-    if ( $attestation_key->key2hash->{curve_name} ne "secp256r1" ) {
-        croak "Invalid attestation certificate curve name: "
-          . $attestation_key->key2hash->{curve_name};
-    }
 
     # 3. Extract the claimed rpIdHash from authenticatorData, and the claimed
     # credentialId and credentialPublicKey from
@@ -1316,9 +1314,7 @@ sub attest_u2f {
       . $credential_id
       . $public_u2f_key;
 
-    if (
-        $attestation_key->verify_message( $sig, $verification_data, "SHA256" ) )
-    {
+    if ( $attestation_verifier->( $sig, $verification_data ) ) {
         return {
             success    => 1,
             type       => "Basic",
