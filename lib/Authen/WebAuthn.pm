@@ -1133,8 +1133,7 @@ sub attest_packed_x5c {
 
     my ( $x5c, $key, $key_alg );
     eval {
-        $x5c = Crypt::OpenSSL::X509->new_from_string( $x5c_der,
-            Crypt::OpenSSL::X509::FORMAT_ASN1 );
+        $x5c = _read_certificate($x5c_der);
         $key = $x5c->pubkey();
     };
 
@@ -1156,6 +1155,8 @@ sub attest_packed_x5c {
     # the aaguid in authenticatorData.
     my $aaguid_ext = $x5c->extensions_by_oid->{'1.3.6.1.4.1.45724.1.1.4'};
     if ($aaguid_ext) {
+        croak "id-fido-gen-ce-aaguid extension must not be critical"
+          if $aaguid_ext->critical;
         my $ad_aaguid = $authenticator_data->{attestedCredentialData}->{aaguid};
         my $cert_aaguid = $aaguid_ext->value;
         croak "Invalid id-fido-gen-ce-aaguid extension format"
@@ -1189,6 +1190,17 @@ sub attest_packed_x5c {
     else {
         croak "Invalid attestation signature";
     }
+}
+
+# A DER certificate, with nothing after it
+sub _read_certificate {
+    my ($der) = @_;
+    my $x509 = Crypt::OpenSSL::X509->new_from_string( $der,
+        Crypt::OpenSSL::X509::FORMAT_ASN1 );
+    croak "Trailing bytes after certificate"
+      if length( $x509->as_string(Crypt::OpenSSL::X509::FORMAT_ASN1) ) !=
+      length $der;
+    return $x509;
 }
 
 # Implements 8.2.1. Packed Attestation Statement Certificate Requirements
@@ -1283,11 +1295,12 @@ sub attest_u2f {
     # appropriate error.
     croak "Missing certificate field in attestation statement"
       unless $attestation_statement->{x5c};
+    unless ( @{ $attestation_statement->{x5c} } == 1 ) {
+        croak "fido-u2f attestation must have exactly one certificate";
+    }
 
     my $attestation_verifier = eval {
-        my $x5c = Crypt::OpenSSL::X509->new_from_string(
-            $attestation_statement->{x5c}->[0],
-            Crypt::OpenSSL::X509::FORMAT_ASN1 );
+        my $x5c = _read_certificate( $attestation_statement->{x5c}->[0] );
         getPEMPubKeyVerifier( $x5c->pubkey(), -7 );
     };
     croak "Could not extract ECC key from attestation certificate: $@" if ($@);

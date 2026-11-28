@@ -154,6 +154,21 @@ subtest "FIDO U2F attestation" => sub {
 
     ok(
         !register(
+            with_statement(
+                \%u2f, sub { push @{ $_[0]->{x5c} }, $_[0]->{x5c}->[0] }
+            ),
+            trust_anchors => [$main::yubico_u2f_root],
+        ),
+        "Two certificates are refused"
+    );
+    like(
+        $@,
+        qr/fido-u2f attestation must have exactly one certificate/,
+        "With the expected message"
+    );
+
+    ok(
+        !register(
             with_statement( \%u2f, sub { $_[0]->{sig} = "x" x 70 } ),
             trust_anchors => [$main::yubico_u2f_root],
         ),

@@ -120,6 +120,43 @@ subtest "AAGUID extension" => sub {
         "Not matching"
     );
 
+    # Refused by the chain check too, but not when the leaf is the anchor
+    refused(
+        register(
+            authenticator(
+                certificate => "packed-aaguid-critical",
+                aaguid      => $aaguid
+            ),
+            trust_anchors => [ pem("packed-aaguid-critical") ],
+        ),
+        qr/id-fido-gen-ce-aaguid extension must not be critical/,
+        "Marked critical"
+    );
+};
+
+subtest "Bytes after a certificate" => sub {
+    my $der = Crypt::OpenSSL::X509->new_from_string( pem("packed-p256") )
+      ->as_string(Crypt::OpenSSL::X509::FORMAT_ASN1);
+    ok( Authen::WebAuthn::_read_certificate($der), "A certificate" );
+    ok( !eval { Authen::WebAuthn::_read_certificate( $der . "JUNK" ) },
+        "... with bytes after it is refused" );
+    like(
+        $@,
+        qr/Trailing bytes after certificate/,
+        "... with the expected message"
+    );
+
+    my $result = eval {
+        Authen::WebAuthn::SSLeayChainVerifier::verify_chain( [ pem("root") ],
+            $der . "JUNK", [] );
+    };
+    ok( !( $result && $result->{result} ), "... also by the chain verifier" );
+    like(
+        $@ || $result->{message},
+        qr/Trailing bytes after certificate/,
+        "... with the expected message"
+    );
+    is( Net::SSLeay::ERR_peek_error(), 0, "OpenSSL's error queue is empty" );
 };
 
 # validate_registration checks trust anchors before they get here, but the
