@@ -1,5 +1,46 @@
 Revision history for Authen-WebAuthn
  
+0.007
+  - Fix PS256 signature verification: the salt is as long as the hash
+  - Require Crypt::OpenSSL::X509 2.1.3: earlier versions crash on an
+    attestation certificate whose Basic Constraints extension is not
+    valid DER (CVE-2026-58101), which any client can send
+  - Refuse ES256 with a key that is not on P-256: packed attestation
+    accepted an ES256 statement signed by a P-384 certificate key
+  - Refuse fido-u2f attestation with more than one certificate, a
+    packed attestation certificate whose id-fido-gen-ce-aaguid extension
+    is marked critical, and trailing bytes after a DER certificate
+  - At registration, refuse a credential public key that does not parse,
+    whose key type does not match its algorithm, or an RSA key under
+    2048 bits (counting significant bits), with an even modulus, or with
+    an even exponent or exponent under 3
+  - An attestation certificate that does not parse no longer leaves
+    errors in OpenSSL's error queue, where they could fail an unrelated
+    TLS read in the same process
+  - A trust anchor that is not a PEM certificate is refused as such. It
+    made every attestation fail, or with allow_untrusted_attestation,
+    made every attestation Self without an error
+  - Malformed input is refused with a message of its own, without Perl
+    errors or warnings, and a missing parameter is named
+  - A member WebAuthn defines as a byte string (authenticator data,
+    signatures, certificates, key parameters) is refused as text or as a
+    number; the attestation format is refused unless it is a text string;
+    and COSE integer fields (algorithm, key type, curve) refuse text
+    strings
+  - The attestation statement must be a map, with the none format too
+  - Authenticator data whose extension data flag is set must hold
+    extension data, and it must be a CBOR map: a flag with nothing after
+    it, or an array, was accepted before
+  - Refuse credential IDs longer than 1023 bytes
+  - An attestation certificate without Basic Constraints is refused as
+    such, not with a Perl error
+  - Looking up an unknown algorithm no longer adds it to the table of
+    supported algorithms (reported by Xavier Guimard)
+  - Authen::WebAuthn::Test produces RSA keys, packed self attestation,
+    and packed and fido-u2f attestation with a certificate. It writes the
+    attestation format as a text string and its maps in CTAP2 canonical
+    order, as authenticators do
+
 0.006
   - Security: decode client-supplied CBOR with CBOR::XS->new_safe, as
     CBOR::XS otherwise calls THAW on any loaded class named by a tag 26
