@@ -38,9 +38,6 @@ my %response = (
 ok( $webauthn->validate_registration(%response), "Unmodified response" );
 
 subtest "Perl object in the attestation object" => sub {
-
-    # The malformed attestation object makes the module warn
-    local $SIG{__WARN__} = sub { };
     eval {
         $webauthn->validate_registration( %response,
             attestation_object_b64 =>

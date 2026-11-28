@@ -11,6 +11,7 @@ use Crypt::PK::RSA;
 use Crypt::OpenSSL::X509 1.808;
 use CBOR::XS 1.84 ();
 use URI;
+use B ();
 use Carp;
 use Authen::WebAuthn::SSLeayChainVerifier;
 
@@ -89,11 +90,9 @@ sub validate_registration {
         )
       };
 
-    my $client_data_json = decode_base64url($client_data_json_b64);
-    my $client_data      = eval { decode_json($client_data_json) };
-    if ($@) {
-        croak("Error deserializing client data: $@");
-    }
+    my $client_data_json =
+      _decode_parameter( $client_data_json_b64, "client_data_json_b64" );
+    my $client_data = _decode_client_data($client_data_json);
 
     # 7. Verify that the value of C.type is webauthn.create
     unless ( $client_data->{type} eq "webauthn.create" ) {
@@ -295,24 +294,27 @@ sub validate_assertion {
     # inappropriate for your use case), look up the corresponding credential
     # public key and let credentialPublicKey be that credential public key.
     my $credential_verifier =
-      eval { getPubKeyVerifier( decode_base64url($credential_pubkey_b64) ) };
+      eval {
+        getPubKeyVerifier(
+            _decode_parameter( $credential_pubkey_b64, "credential_pubkey_b64" )
+        );
+      };
     croak "Cannot get signature validator for assertion: $@" if ($@);
 
     # 8. Let cData, authData and sig denote the value of response’s
     # clientDataJSON, authenticatorData, and signature respectively.
-    my $client_data_json       = decode_base64url($client_data_json_b64);
-    my $authenticator_data_raw = decode_base64url($authenticator_data_b64);
+    my $client_data_json =
+      _decode_parameter( $client_data_json_b64, "client_data_json_b64" );
+    my $authenticator_data_raw =
+      _decode_parameter( $authenticator_data_b64, "authenticator_data_b64" );
     my $authenticator_data     = getAuthData($authenticator_data_raw);
-    my $signature              = decode_base64url($signature_b64);
+    my $signature = _decode_parameter( $signature_b64, "signature_b64" );
 
     # 9. Let JSONtext be the result of running UTF-8 decode on the value of
     # cData.
     # 10. Let C, the client data claimed as used for the signature, be the
     # result of running an implementation-specific JSON parser on JSONtext.
-    my $client_data = eval { decode_json($client_data_json) };
-    if ($@) {
-        croak("Error deserializing client data: $@");
-    }
+    my $client_data = _decode_client_data($client_data_json);
 
     # 11. Verify that the value of C.type is the string webauthn.get.
     unless ( $client_data->{type} eq "webauthn.get" ) {
@@ -359,7 +361,9 @@ sub validate_assertion {
     # § 10.1 FIDO AppID Extension (appid) for details.
 
     my $hash_rp_id;
-    if ( $extension_results->{appid} ) {
+    croak("extension_results must be a HASH reference")
+      if defined $extension_results and ref($extension_results) ne "HASH";
+    if ( $extension_results and $extension_results->{appid} ) {
         $hash_rp_id = sha256( $self->origin );
     }
     else {
@@ -420,6 +424,77 @@ sub validate_assertion {
     return { success => 1, signature_count => $signature_count, };
 }
 
+# Everything decoded here was sent by the client
+sub _cbor_decoder {
+    return CBOR::XS->new_safe;
+}
+
+sub _decode_cbor {
+    my ($cbor_raw) = @_;
+    _require_bytes( $cbor_raw, "CBOR data" );
+
+    # CBOR::XS warns on some malformed maps before it dies on them
+    no warnings 'uninitialized';
+    return _cbor_decoder()->decode($cbor_raw);
+}
+
+sub _decode_parameter {
+    my ( $value, $name ) = @_;
+    croak("Missing $name") unless defined $value;
+    return decode_base64url($value);
+}
+
+# The client data members compared here must be strings
+sub _decode_client_data {
+    my ($client_data_json) = @_;
+
+    my $client_data = eval { decode_json($client_data_json) };
+    if ($@) {
+        croak("Error deserializing client data: $@");
+    }
+    unless ( ref($client_data) eq "HASH" ) {
+        croak("Client data is not a JSON object");
+    }
+    for my $member (qw(type challenge origin)) {
+        croak("Client data member $member is not a string")
+          if !defined $client_data->{$member}
+          or ref $client_data->{$member};
+    }
+    return $client_data;
+}
+
+# CBOR::XS flags text strings with UTF-8 and leaves numbers without a string
+# slot (SVp_POK), so only a byte string is unflagged and has SVp_POK set
+sub _is_bytes {
+    my ($value) = @_;
+    return defined $value
+      && !ref $value
+      && !utf8::is_utf8($value)
+      && ( B::svref_2object( \$value )->FLAGS & B::SVp_POK() );
+}
+
+sub _require_bytes {
+    my ( $value, $name ) = @_;
+    croak("$name is missing") unless defined $value;
+    croak("$name is not a byte string") unless _is_bytes($value);
+    return $value;
+}
+
+sub _require_text {
+    my ( $value, $name ) = @_;
+    croak("$name is missing") unless defined $value;
+    croak("$name is not a text string")
+      if ref $value
+      or !utf8::is_utf8($value);
+    return $value;
+}
+
+sub _require_map {
+    my ( $value, $name ) = @_;
+    croak("$name is not a map") unless ref($value) eq "HASH";
+    return $value;
+}
+
 sub _ecc_obj_to_cose {
     my ($key) = @_;
 
@@ -474,7 +549,7 @@ sub check_token_binding {
 
     my $token_binding_status = $client_data_token_binding->{status};
 
-    if ( $token_binding_status eq "present" ) {
+    if ( ( $token_binding_status // "" ) eq "present" ) {
         my $client_data_cbid_b64 = $client_data_token_binding->{id};
 
         # Token binding is in use: the "id" field must be present and must
@@ -511,7 +586,8 @@ sub check_attestation_type {
     if ( ref($allowed_attestation_types) eq "ARRAY"
         and @$allowed_attestation_types )
     {
-        if ( !grep { lc($_) eq lc($attestation_type) }
+        if (
+            !grep { defined $_ and !ref $_ and lc($_) eq lc($attestation_type) }
             @$allowed_attestation_types )
         {
             croak("Attestation type $attestation_type is not allowed");
@@ -597,7 +673,7 @@ sub matchCertificateInList {
 # Used by u2f assertion types
 sub _getU2FKeyFromCose {
     my ($cose_key) = @_;
-    $cose_key = CBOR::XS->new_safe->decode($cose_key);
+    $cose_key = _decode_cbor($cose_key);
 
     # TODO: do we need to support more algs?
     my $alg = $cose_key->{3};
@@ -614,15 +690,18 @@ sub _getU2FKeyFromCose {
 sub parse_ecc_cose {
     my ($cose_struct) = @_;
 
-    my $curve       = $cose_struct->{-1};
-    my $x           = $cose_struct->{-2};
-    my $y           = $cose_struct->{-3};
+    my $curve = $cose_struct->{-1};
+    my $x = _require_bytes( $cose_struct->{-2}, "EC2 key x coordinate" );
+    my $y = _require_bytes( $cose_struct->{-3}, "EC2 key y coordinate" );
     my $id_to_curve = { 1 => 'secp256r1', };
 
     my $pk         = Crypt::PK::ECC->new();
-    my $curve_name = $id_to_curve->{$curve};
+    my $curve_name =
+      ( defined $curve && !ref $curve && !utf8::is_utf8($curve) )
+      ? $id_to_curve->{$curve}
+      : undef;
     unless ($curve_name) {
-        croak "Unsupported curve $curve";
+        croak "Unsupported curve " . ( $curve // "(none)" );
     }
 
     $pk->import_key( {
@@ -662,8 +741,8 @@ sub parse_rsa_pem {
 
 sub parse_rsa_cose {
     my ($cose_struct) = @_;
-    my $n             = $cose_struct->{-1};
-    my $e             = $cose_struct->{-2};
+    my $n = _require_bytes( $cose_struct->{-1}, "RSA key modulus" );
+    my $e = _require_bytes( $cose_struct->{-2}, "RSA key exponent" );
 
     my $pk = Crypt::PK::RSA->new();
 
@@ -729,18 +808,20 @@ our $MAX_PEM_KEY_LENGTH = 1100;
 
 sub getPubKeyVerifier {
     my ($pubkey_cose) = @_;
+    _require_bytes( $pubkey_cose, "Credential public key" );
     croak("Public key is too long")
       if length($pubkey_cose) > $MAX_COSE_KEY_LENGTH;
-    my $cose_key = CBOR::XS->new_safe->decode($pubkey_cose);
+    my $cose_key = _require_map( _decode_cbor($pubkey_cose),
+        "Credential public key" );
 
-    my $alg_num = $cose_key->{3};
-    return get_verifier_for_alg( $alg_num, $cose_key, "parse_cose" );
+    return get_verifier_for_alg( $cose_key->{3}, $cose_key, "parse_cose" );
 }
 
 # Same, but input is a PEM and a COSE alg name (used in assertion validation)
 sub getPEMPubKeyVerifier {
     my ( $pem, $alg_num ) = @_;
 
+    croak("Public key is missing") unless defined $pem and !ref $pem;
     croak("Public key is too long") if length($pem) > $MAX_PEM_KEY_LENGTH;
 
     return get_verifier_for_alg( $alg_num, $pem, "parse_pem" );
@@ -749,7 +830,12 @@ sub getPEMPubKeyVerifier {
 sub getCoseAlgAndLength {
     my ($cbor_raw) = @_;
 
-    my ( $cbor, $length ) = CBOR::XS->new_safe->decode_prefix($cbor_raw);
+    _require_bytes( $cbor_raw, "Credential public key" );
+    my ( $cbor, $length ) = do {
+        no warnings 'uninitialized';
+        _cbor_decoder()->decode_prefix($cbor_raw);
+    };
+    _require_map( $cbor, "Credential public key" );
 
     my $alg_num = $cbor->{3};
     my $alg     = _cose_alg($alg_num)
@@ -784,6 +870,15 @@ sub getAttestedCredentialData {
     $res->{aaguid} = $aaguid;
     $res->{credentialIdLength} =
       unpack( 'n', substr( $attestedCredentialData, 16, 2 ) );
+
+    # https://www.w3.org/TR/webauthn-3/#credential-id
+    if ( $res->{credentialIdLength} > 1023 ) {
+        croak("Credential ID is longer than 1023 bytes");
+    }
+    if ( length($attestedCredentialData) <= 18 + $res->{credentialIdLength} )
+    {
+        croak("Attested credential data is truncated");
+    }
     $res->{credentialId} =
       substr( $attestedCredentialData, 18, $res->{credentialIdLength} );
     my ( $cose_alg, $length_cbor_pubkey ) = getCoseAlgAndLength(
@@ -827,11 +922,12 @@ sub getAuthData {
     }
 
     if ( $res->{flags}->{edIncluded} ) {
-        my $ext = substr( $ad, 37 + $attestedCredentialDataLength );
-
-        if ($ext) {
-            $res->{extensions} = CBOR::XS->new_safe->decode($ext);
+        if ( length($ad) <= 37 + $attestedCredentialDataLength ) {
+            croak("Extension data flag is set but there is no extension data");
         }
+        my $ext = substr( $ad, 37 + $attestedCredentialDataLength );
+        $res->{extensions} =
+          _require_map( _decode_cbor($ext), "Extension data" );
     }
     else {
         # Check for trailing bytes
@@ -854,14 +950,35 @@ sub resolveFlags {
 
 sub getAttestationObject {
     my ($dat)   = @_;
-    my $decoded = decode_base64url($dat);
+    my $decoded = _decode_parameter( $dat, "attestation_object_b64" );
     my $res     = {};
-    my $h       = CBOR::XS->new_safe->decode($decoded);
+    my $h       = _require_map( _decode_cbor($decoded), "Attestation object" );
+    _require_text( $h->{fmt}, "Attestation statement format" );
+    _require_bytes( $h->{authData}, "Authenticator data" );
+    _require_map( $h->{attStmt}, "Attestation statement" );
     $res->{authData}    = getAuthData( $h->{authData} );
     $res->{authDataRaw} = $h->{authData};
     $res->{attStmt}     = $h->{attStmt};
     $res->{fmt}         = $h->{fmt};
     return $res;
+}
+
+# alg, sig and x5c have the same type in every format that carries them
+sub _check_attestation_statement {
+    my ($attestation_statement) = @_;
+
+    croak "Invalid algorithm field in attestation statement"
+      if ref $attestation_statement->{alg};
+    _require_bytes( $attestation_statement->{sig},
+        "Attestation statement signature" )
+      if defined $attestation_statement->{sig};
+
+    my $x5c = $attestation_statement->{x5c} // return;
+    croak "Invalid certificate field in attestation statement"
+      unless ref($x5c) eq "ARRAY"
+      and @$x5c
+      and !grep { !_is_bytes($_) } @$x5c;
+    return;
 }
 
 # https://www.w3.org/TR/webauthn-2/#sctn-none-attestation
@@ -887,6 +1004,7 @@ sub attest_packed {
 
     # Verify that attStmt is valid CBOR conforming to the syntax defined above
     # and perform CBOR decoding on it to extract the contained fields.
+    _check_attestation_statement($attestation_statement);
     croak "Missing algorithm field in attestation statement"
       unless ( $attestation_statement->{alg} );
 
@@ -1053,6 +1171,7 @@ sub attest_u2f {
 
    # 1. Verify that attStmt is valid CBOR conforming to the syntax defined above
    # and perform CBOR decoding on it to extract the contained fields.
+    _check_attestation_statement($attestation_statement);
     croak "Missing signature field in attestation statement"
       unless ( $attestation_statement->{sig} );
 

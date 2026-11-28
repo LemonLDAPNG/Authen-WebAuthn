@@ -108,6 +108,7 @@ subtest "Packed self attestation with an oversized key" => sub {
       substr( $auth_data, 0, 55 + $cred_id_length )
       . cose_rsa( "\xff" x 256, $big_e );
     $attestation_object->{fmt}     = "packed";
+    utf8::upgrade( $attestation_object->{fmt} );    # a CBOR text string
     $attestation_object->{attStmt} = { alg => -257, sig => "x" };
 
     eval {
