@@ -10,6 +10,7 @@ use Crypt::PK::ECC;
 use Crypt::PK::RSA;
 use Crypt::OpenSSL::X509 1.808;
 use CBOR::XS 1.84 ();
+use Net::SSLeay ();
 use URI;
 use B ();
 use Carp;
@@ -223,7 +224,13 @@ sub validate_registration {
             $authenticator_data_raw, $client_data_hash
         );
     };
-    croak( "Failed to validate attestation: " . $@ ) if ($@);
+    my $attestation_error = $@;
+
+    # A certificate the client sent that does not parse leaves its errors in
+    # OpenSSL's queue, where the next TLS read in this process finds them
+    Net::SSLeay::ERR_clear_error();
+    croak( "Failed to validate attestation: " . $attestation_error )
+      if $attestation_error;
 
     unless ( $attestation_result->{success} == 1 ) {
         croak(
@@ -721,7 +728,10 @@ sub matchCertificateInList {
             Crypt::OpenSSL::X509->new_from_string( $candidate,
                 Crypt::OpenSSL::X509::FORMAT_PEM );
         };
-        next unless $candidate_x509;
+        unless ($candidate_x509) {
+            Net::SSLeay::ERR_clear_error();
+            next;
+        }
         if ( $attn_cert eq
             $candidate_x509->as_string(Crypt::OpenSSL::X509::FORMAT_ASN1) )
         {
