@@ -1,5 +1,10 @@
 Revision history for Authen-WebAuthn
  
+0.007
+  - Clear OpenSSL's error queue when a certificate does not parse, so
+    the errors don't reach the next TLS read in the process
+    (Maurice Aubrey)
+
 0.006
   - Security: decode client-supplied CBOR with CBOR::XS->new_safe, as
     CBOR::XS otherwise calls THAW on any loaded class named by a tag 26
