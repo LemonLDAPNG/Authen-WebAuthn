@@ -9,7 +9,7 @@ use Digest::SHA qw(sha256);
 use Crypt::PK::ECC;
 use Crypt::PK::RSA;
 use Crypt::OpenSSL::X509 1.808;
-use CBOR::XS 1.84 ();
+use CBOR::XS 1.6 ();
 use URI;
 use Carp;
 use Authen::WebAuthn::SSLeayChainVerifier;
