@@ -34,7 +34,6 @@ sub getX509 {
                 die "Could not parse certificate: "
                   . Net::SSLeay::ERR_error_string(
                     Net::SSLeay::ERR_get_error() );
-                Net::SSLeay::ERR_clear_error();
             }
         }
         else {
@@ -169,7 +168,6 @@ sub verify_chain {
 
         my $rv    = Net::SSLeay::X509_verify_cert($context);
         my $error = Net::SSLeay::X509_STORE_CTX_get_error($context);
-        Net::SSLeay::ERR_clear_error();
         if ( $rv == 1 ) {
             $result = { result => 1 };
         }
@@ -179,6 +177,7 @@ sub verify_chain {
         }
     };
     my $eval_result = $@;
+    Net::SSLeay::ERR_clear_error();
 
     # Deallocate everything we used
     Net::SSLeay::X509_free($to_verify)         if $to_verify;
